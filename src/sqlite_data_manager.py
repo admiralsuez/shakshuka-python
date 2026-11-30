@@ -53,6 +53,7 @@ class SQLiteDataManager:
         # Connection pool (Issue #23)
         self._pool_size = pool_size
         self._connection_pool = Queue(maxsize=pool_size)
+        self._all_connections: list = []
 
         self._pool_get_count = 0
         self._pool_timeout_count = 0
@@ -100,13 +101,40 @@ class SQLiteDataManager:
                 conn.execute("PRAGMA foreign_keys = ON")
                 conn.execute("PRAGMA journal_mode = WAL")
                 conn.row_factory = sqlite3.Row
+                self._all_connections.append(conn)
                 self._connection_pool.put(conn)
             self.logger.info(
                 "Connection pool initialized with %d connections", self._pool_size
             )
         except Exception as e:
             self.logger.exception("Failed to initialize connection pool")
-            raise DatabaseException(f"Failed to initialize connection pool: {e}")
+
+    def close(self):
+        """Close every connection this manager created.
+
+        Used on shutdown and by tests so the database file is released
+        (Windows cannot delete an open SQLite file). Closes connections that
+        are currently checked out too — the manager must not be used after
+        close().
+        """
+        closed = 0
+        while True:
+            try:
+                self._connection_pool.get_nowait()
+            except Exception:  # noqa: broad-except - queue empty
+                break
+        for conn in self._all_connections:
+            try:
+                conn.close()
+                closed += 1
+            except Exception:  # noqa: broad-except - already closed
+                pass
+        # Some code paths create ad-hoc connections that are only released by
+        # the garbage collector; force finalization so the DB file lock drops.
+        import gc
+        gc.collect()
+        if closed:
+            self.logger.debug("Closed %d database connections", closed)
 
     def _get_pooled_connection(self):
         """Get connection from pool with timeout (Issue #23, #3)"""

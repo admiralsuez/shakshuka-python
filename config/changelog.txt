@@ -1,5 +1,5 @@
-## Version 36.0 - Apostrophes & Special Characters Fixed Everywhere
-Release Date: 2026-11-25
+## Version 36.1 - Apostrophes & Special Characters Fixed Everywhere
+Release Date: 2026-12-01
 
 ### Bug Fixes
 - **Apostrophes saved correctly in quick add (and everywhere else)**: typing `it's`, `"quotes"` or `<angles>` in tasks no longer turns into `&#x27;` / `&quot;`. The app was HTML-escaping text before saving it (on top of the display layer's own escaping, which doubled the damage on every edit). Storage now keeps your raw text; escaping happens only when rendering, where it belongs.

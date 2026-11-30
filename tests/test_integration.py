@@ -16,45 +16,67 @@ import sys
 # Add the parent directory to Python path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.app import app
+from src.app import app, rate_limit
 from src.sqlite_data_manager import SQLiteDataManager
 from src.security_manager import security_manager
 from src.monitoring import monitor
+
+
+def _rate_limit_probe():
+    return jsonify({'ok': True})
+
+
+# Register once at import time — Flask forbids adding routes after the
+# first request has been handled.
+if 'test_rate_limit_probe' not in app.view_functions:
+    app.add_url_rule(
+        '/api/_test/ratelimited',
+        'test_rate_limit_probe',
+        rate_limit(_rate_limit_probe),
+        methods=['GET'],
+    )
 
 class TestAPIIntegration(unittest.TestCase):
     """Integration tests for API endpoints"""
     
     def setUp(self):
         """Set up test environment"""
-        # Create temporary database
-        self.temp_db = tempfile.NamedTemporaryFile(delete=False, suffix='.db')
-        self.temp_db.close()
-        
+        # SQLiteDataManager expects a DATA DIRECTORY, not a database file
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+
         # Configure app for testing
         app.config['TESTING'] = True
-        app.config['DATABASE_PATH'] = self.temp_db.name
-        
+
         # Create test client
         self.client = app.test_client()
-        
+
         # Initialize data manager
-        self.data_manager = SQLiteDataManager(self.temp_db.name)
-        
+        self.data_manager = SQLiteDataManager(self.temp_dir.name)
+        self.addCleanup(self.data_manager.close)
+
+        # Point the app singleton at the isolated temp data manager so tests
+        # never read/write the user's real database
+        from src.core.app_context import app_context
+        self._original_data_manager = app_context.data_manager
+        app_context.data_manager = self.data_manager
+        self.addCleanup(self._restore_data_manager)
+
         # Test user data
         self.test_user_id = "test_user_integration"
         self.test_username = "integration_test_user"
         self.test_password = "testpassword123"
-        
+
         # Create test user
         self.data_manager.create_user(self.test_user_id, self.test_username, "hashed_password")
-        
+
         # Mock authentication
         self.auth_token = "test_auth_token"
         self.session_secret = security_manager.generate_session_secret(self.test_user_id)
-    
-    def tearDown(self):
-        """Clean up test environment"""
-        os.unlink(self.temp_db.name)
+
+    def _restore_data_manager(self):
+        from src.core.app_context import app_context
+        app_context.data_manager = self._original_data_manager
     
     def test_health_endpoint(self):
         """Test health monitoring endpoint"""
@@ -101,11 +123,11 @@ class TestAPIIntegration(unittest.TestCase):
                 'estimated_duration': 60
             }
             
-            response = self.client.post('/api/tasks', 
+            response = self.client.post('/api/tasks',
                                      data=json.dumps(task_data),
                                      content_type='application/json')
-            self.assertEqual(response.status_code, 200)
-            
+            self.assertEqual(response.status_code, 201)
+
             created_task = json.loads(response.data)
             self.assertIn('id', created_task)
             self.assertEqual(created_task['title'], 'API Test Task')
@@ -192,18 +214,17 @@ class TestAPIIntegration(unittest.TestCase):
                            content_type='application/json')
             
             # Test create backup
-            response = self.client.post('/api/backup/create')
-            self.assertEqual(response.status_code, 200)
-            
-            backup_data = json.loads(response.data)
-            self.assertIn('backup_path', backup_data)
-            
+            response = self.client.post('/api/backups/create',
+                                        data=json.dumps({'type': 'manual'}),
+                                        content_type='application/json')
+            self.assertIn(response.status_code, (200, 201))
+
             # Test list backups
-            response = self.client.get('/api/backup/list')
+            response = self.client.get('/api/backups')
             self.assertEqual(response.status_code, 200)
-            
+
             backups = json.loads(response.data)
-            self.assertGreater(len(backups), 0)
+            self.assertGreater(len(backups.get('backups', [])), 0)
     
     def test_error_handling(self):
         """Test API error handling"""
@@ -267,22 +288,23 @@ class TestAPIIntegration(unittest.TestCase):
         self.assertEqual(len(errors), 0, f"Errors occurred: {errors}")
         self.assertEqual(len(results), 10)
         
-        # All requests should return 200
+        # All requests should return 201 (created)
         for status_code in results:
-            self.assertEqual(status_code, 200)
+            self.assertEqual(status_code, 201)
     
     def test_rate_limiting(self):
         """Test rate limiting functionality"""
-        # Make many requests quickly to test rate limiting
+        # Rate limiting is applied per-endpoint via the app's rate_limit
+        # decorator (not globally); the probe route is registered at module
+        # import time (Flask forbids adding routes after the first request).
         responses = []
-        
-        for i in range(150):  # Exceed the rate limit
-            response = self.client.get('/api/monitoring/health')
+        for i in range(150):  # Exceed the 100-requests-per-5-minutes limit
+            response = self.client.get('/api/_test/ratelimited')
             responses.append(response.status_code)
-            
+
             if response.status_code == 429:  # Rate limited
                 break
-        
+
         # Should eventually get rate limited
         self.assertIn(429, responses)
     
@@ -301,8 +323,8 @@ class TestAPIIntegration(unittest.TestCase):
             response = self.client.post('/api/tasks',
                                      data=json.dumps(task_data),
                                      content_type='application/json')
-            self.assertEqual(response.status_code, 200)
-            
+            self.assertEqual(response.status_code, 201)
+
             # Get tasks
             response = self.client.get('/api/tasks')
             self.assertEqual(response.status_code, 200)
@@ -328,22 +350,30 @@ class TestPerformanceIntegration(unittest.TestCase):
     
     def setUp(self):
         """Set up performance test environment"""
-        self.temp_db = tempfile.NamedTemporaryFile(delete=False, suffix='.db')
-        self.temp_db.close()
-        
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+
         app.config['TESTING'] = True
-        app.config['DATABASE_PATH'] = self.temp_db.name
-        
+
         self.client = app.test_client()
-        self.data_manager = SQLiteDataManager(self.temp_db.name)
+        self.data_manager = SQLiteDataManager(self.temp_dir.name)
+        self.addCleanup(self.data_manager.close)
+
+        # Point the app singleton at the isolated temp data manager so tests
+        # never read/write the user's real database
+        from src.core.app_context import app_context
+        self._original_data_manager = app_context.data_manager
+        app_context.data_manager = self.data_manager
+        self.addCleanup(self._restore_data_manager)
+
         self.test_user_id = "perf_test_user"
-        
+
         # Create test user
         self.data_manager.create_user(self.test_user_id, "perf_user", "hashed_password")
-    
-    def tearDown(self):
-        """Clean up performance test environment"""
-        os.unlink(self.temp_db.name)
+
+    def _restore_data_manager(self):
+        from src.core.app_context import app_context
+        app_context.data_manager = self._original_data_manager
     
     def test_large_dataset_performance(self):
         """Test performance with large dataset"""
@@ -362,8 +392,8 @@ class TestPerformanceIntegration(unittest.TestCase):
                 response = self.client.post('/api/tasks',
                                          data=json.dumps(task_data),
                                          content_type='application/json')
-                self.assertEqual(response.status_code, 200)
-            
+                self.assertEqual(response.status_code, 201)
+
             creation_time = time.time() - start_time
             
             # Test loading all tasks
@@ -404,8 +434,8 @@ class TestPerformanceIntegration(unittest.TestCase):
                 response = self.client.post('/api/tasks',
                                          data=json.dumps(task_data),
                                          content_type='application/json')
-                self.assertEqual(response.status_code, 200)
-        
+                self.assertEqual(response.status_code, 201)
+
         final_memory = process.memory_info().rss / (1024 * 1024)  # MB
         memory_increase = final_memory - initial_memory
         

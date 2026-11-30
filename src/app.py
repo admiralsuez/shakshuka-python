@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify, render_template, redirect, url_for, send_file, session, send_from_directory
+from flask import Flask, request, jsonify, render_template, redirect, url_for, send_file, session, send_from_directory, g
 from flask_cors import CORS
 import threading
 import time
@@ -156,14 +156,26 @@ def after_request(response):
 @app.before_request
 def log_request_info():
     """Log incoming requests for debugging and monitoring"""
+    g._request_start_time = time.time()
     if app.debug:
         logger.info(f"Request: {request.method} {request.url}")
 
 @app.after_request
 def log_response_info(response):
-    """Log response details"""
+    """Log response details and record request metrics"""
     if app.debug:
         logger.info(f"Response: {response.status_code}")
+    try:
+        start = getattr(g, '_request_start_time', None)
+        if start is not None:
+            monitor.record_request(
+                request.endpoint or 'unknown',
+                request.method,
+                time.time() - start,
+                response.status_code,
+            )
+    except Exception:  # noqa: broad-except - monitoring must never break requests
+        pass
     return response
 
 # validate_input function removed - was unused dead code (40 lines)

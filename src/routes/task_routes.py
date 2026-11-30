@@ -10,6 +10,7 @@ This module handles:
 
 from flask import Blueprint, request, jsonify, current_app, send_file
 import logging
+import os
 import uuid
 import io
 from datetime import datetime, timedelta
@@ -484,8 +485,14 @@ def import_tasks():
         return jsonify({'error': 'No file selected'}), 400
     
     try:
-        # Read file content
-        file_content = file.read().decode('utf-8')
+        # Read file content (hard cap: imports are small text files; anything
+        # bigger is either a mistake or an attempt to exhaust memory)
+        MAX_IMPORT_BYTES = 5 * 1024 * 1024  # 5 MB
+        file.seek(0, os.SEEK_END)
+        if file.tell() > MAX_IMPORT_BYTES:
+            return jsonify({'error': 'File too large. Maximum import size is 5 MB.'}), 413
+        file.seek(0)
+        file_content = file.read().decode('utf-8', errors='replace')
         file_extension = file.filename.lower().split('.')[-1]
         
         imported_tasks = []
@@ -589,14 +596,18 @@ def update_task(task_id, user_id, data_manager):
     logger.info(f"API update_task called for task {task_id} with user_id: {user_id}")
     
     task_data = request.json
-    
+
     # Sanitize input data
     if _sanitize_input_func:
         task_data = _sanitize_input_func(task_data)
-    
+
+    # 404 for missing tasks instead of a generic 500
+    if not data_manager.get_task_by_id(user_id, task_id):
+        return jsonify({'error': 'Task not found'}), 404
+
     # Update task using data manager
     success = data_manager.update_task_for_user(user_id, task_id, task_data)
-    
+
     if success:
         # Track edit in analytics
         try:
@@ -657,7 +668,11 @@ def patch_task(task_id, user_id, data_manager):
     
     # Strip parent_id to prevent garbage writes while nested tasks feature is disabled
     task_data.pop('parent_id', None)
-    
+
+    # 404 for missing tasks instead of a generic 500
+    if not data_manager.get_task_by_id(user_id, task_id):
+        return jsonify({'error': 'Task not found'}), 404
+
     # Update task using data manager
     success = data_manager.update_task_for_user(user_id, task_id, task_data)
     

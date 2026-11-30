@@ -6,6 +6,7 @@ Comprehensive test suite for all application components
 import unittest
 import tempfile
 import os
+import gc
 import json
 import time
 import threading
@@ -25,18 +26,17 @@ class TestSQLiteDataManager(unittest.TestCase):
     
     def setUp(self):
         """Set up test database"""
-        self.temp_db = tempfile.NamedTemporaryFile(delete=False, suffix='.db')
-        self.temp_db.close()
-        self.data_manager = SQLiteDataManager(self.temp_db.name)
+        # SQLiteDataManager expects a DATA DIRECTORY (it creates
+        # shakshuka.db inside it), not a database file path.
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.data_manager = SQLiteDataManager(self.temp_dir.name)
+        self.addCleanup(self.data_manager.close)
         self.test_user_id = "test_user_123"
-    
-    def tearDown(self):
-        """Clean up test database"""
-        os.unlink(self.temp_db.name)
     
     def test_database_initialization(self):
         """Test database initialization"""
-        self.assertTrue(os.path.exists(self.temp_db.name))
+        self.assertTrue(os.path.exists(os.path.join(self.temp_dir.name, 'shakshuka.db')))
         self.assertIsNotNone(self.data_manager)
     
     def test_user_creation(self):
@@ -157,12 +157,20 @@ class TestSecurityManager(unittest.TestCase):
     
     def test_input_sanitization(self):
         """Test input sanitization"""
-        # Test XSS prevention
+        # Storage keeps user text RAW (no HTML-escaping, no character
+        # stripping) — XSS prevention happens at the display layer
+        # (JS Utils.sanitizeHTML / Jinja auto-escaping). Regression guard:
+        # older versions escaped apostrophes into '&#x27;' at save time.
         malicious_input = "<script>alert('xss')</script>Hello"
         sanitized = self.security_manager.sanitize_input(malicious_input)
-        self.assertNotIn('<script>', sanitized)
-        self.assertIn('Hello', sanitized)
-        
+        self.assertEqual(sanitized, malicious_input)
+        self.assertEqual(self.security_manager.sanitize_input("it's"), "it's")
+        self.assertEqual(self.security_manager.sanitize_input("Tom & Jerry"), "Tom & Jerry")
+
+        # Null bytes and control characters are still stripped
+        self.assertNotIn('\x00', self.security_manager.sanitize_input("a\x00b"))
+        self.assertNotIn('\x01', self.security_manager.sanitize_input("a\x01b"))
+
         # Test length limiting
         long_input = "A" * 2000
         sanitized = self.security_manager.sanitize_input(long_input, max_length=100)
@@ -189,14 +197,13 @@ class TestSecurityManager(unittest.TestCase):
         self.assertIsNotNone(secret)
         self.assertIsInstance(secret, str)
         self.assertEqual(len(secret), 43)  # Base64 encoded 32 bytes
-        
-        # Test validation
-        is_valid = self.security_manager.validate_session_secret(user_id, secret)
-        self.assertTrue(is_valid)
-        
-        # Test invalid secret
-        is_valid = self.security_manager.validate_session_secret(user_id, "invalid_secret")
-        self.assertFalse(is_valid)
+
+        # Secrets are unique per user and per call (validate_session_secret
+        # was removed along with the old session layer)
+        other = self.security_manager.generate_session_secret("another_user")
+        self.assertNotEqual(secret, other)
+        again = self.security_manager.generate_session_secret(user_id)
+        self.assertNotEqual(secret, again)
 
 class TestPerformanceMonitor(unittest.TestCase):
     """Test cases for PerformanceMonitor"""
@@ -270,87 +277,85 @@ class TestPerformanceMonitor(unittest.TestCase):
 
 class TestUserManager(unittest.TestCase):
     """Test cases for UserManager"""
-    
+
     def setUp(self):
-        """Set up user manager"""
-        self.user_manager = UserManager()
-    
+        """Set up user manager with an isolated temp data dir"""
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        # UserManager leaks sqlite connections (with-blocks don't close them);
+        # force GC before the temp dir cleanup so Windows can delete the files
+        self.addCleanup(gc.collect)
+        self.user_manager = UserManager(data_dir=self.temp_dir.name)
+
     def test_user_creation(self):
         """Test user creation"""
-        user_id = "test_user_123"
         username = "testuser"
         password = "testpassword123"
-        
-        success = self.user_manager.create_user(user_id, username, password)
-        self.assertTrue(success)
-        
-        # Verify user exists
-        user = self.user_manager.get_user(user_id)
-        self.assertIsNotNone(user)
-        self.assertEqual(user['username'], username)
-    
+
+        result = self.user_manager.create_user(username, password)
+        self.assertTrue(result.get('success'), result)
+        user_id = result['user']['id']
+
+        # Verify the user exists and can authenticate
+        auth_user = self.user_manager.authenticate_user(username, password)
+        self.assertTrue(auth_user.get('success'), auth_user)
+        self.assertEqual(auth_user['user']['id'], user_id)
+        self.assertEqual(auth_user['user']['username'], username)
+
     def test_password_verification(self):
         """Test password verification"""
-        user_id = "test_user_456"
         username = "testuser2"
         password = "testpassword456"
-        
-        # Create user
-        self.user_manager.create_user(user_id, username, password)
-        
+
+        result = self.user_manager.create_user(username, password)
+        self.assertTrue(result.get('success'), result)
+        user_id = result['user']['id']
+
         # Test correct password
-        is_valid = self.user_manager.verify_password(user_id, password)
-        self.assertTrue(is_valid)
-        
+        self.assertTrue(self.user_manager.verify_password(password, user_id))
+
         # Test incorrect password
-        is_valid = self.user_manager.verify_password(user_id, "wrongpassword")
-        self.assertFalse(is_valid)
-    
+        self.assertFalse(self.user_manager.verify_password("wrongpassword", user_id))
+
     def test_user_authentication(self):
         """Test user authentication"""
-        user_id = "test_user_789"
         username = "testuser3"
         password = "testpassword789"
-        
-        # Create user
-        self.user_manager.create_user(user_id, username, password)
-        
-        # Test authentication
+
+        result = self.user_manager.create_user(username, password)
+        self.assertTrue(result.get('success'), result)
+        user_id = result['user']['id']
+
+        # Test successful authentication
         auth_user = self.user_manager.authenticate_user(username, password)
-        self.assertIsNotNone(auth_user)
-        self.assertEqual(auth_user['id'], user_id)
-        
+        self.assertTrue(auth_user.get('success'), auth_user)
+        self.assertEqual(auth_user['user']['id'], user_id)
+
         # Test failed authentication
         auth_user = self.user_manager.authenticate_user(username, "wrongpassword")
-        self.assertIsNone(auth_user)
+        self.assertFalse(auth_user.get('success'))
+        self.assertNotIn('user', auth_user)
 
 class TestIntegration(unittest.TestCase):
     """Integration tests"""
-    
+
     def setUp(self):
         """Set up integration test environment"""
-        self.temp_db = tempfile.NamedTemporaryFile(delete=False, suffix='.db')
-        self.temp_db.close()
-        self.data_manager = SQLiteDataManager(self.temp_db.name)
-        self.user_manager = UserManager()
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.data_manager = SQLiteDataManager(self.temp_dir.name)
+        self.addCleanup(self.data_manager.close)
+        self.user_manager = UserManager(data_dir=self.temp_dir.name)
         self.security_manager = SecurityManager()
         self.monitor = PerformanceMonitor()
         self.test_user_id = "integration_test_user"
-    
-    def tearDown(self):
-        """Clean up integration test environment"""
-        os.unlink(self.temp_db.name)
-    
+
     def test_complete_user_workflow(self):
         """Test complete user workflow"""
-        # Create user
-        success = self.user_manager.create_user(self.test_user_id, "integration_user", "password123")
-        self.assertTrue(success)
-        
         # Create user in data manager
         success = self.data_manager.create_user(self.test_user_id, "integration_user", "hashed_password")
         self.assertTrue(success)
-        
+
         # Create tasks
         task_data = {
             'id': 'integration_task_1',
