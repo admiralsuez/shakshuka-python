@@ -1,4 +1,5 @@
 from flask import Blueprint, jsonify, request
+import hashlib
 import logging
 import os
 import sys
@@ -170,12 +171,14 @@ def download_github_update():
     installer_url = None
     installer_size = 0
     installer_name = None
+    installer_digest = None
     for asset in release_data.get('assets', []) or []:
         name = str(asset.get('name', ''))
         if name.lower().endswith('.exe') and 'setup' in name.lower():
             installer_url = asset.get('browser_download_url')
             installer_size = int(asset.get('size', 0) or 0)
             installer_name = name
+            installer_digest = asset.get('digest')
             break
 
     if not installer_url:
@@ -210,7 +213,34 @@ def download_github_update():
                 continue
             f.write(chunk)
 
-    logger.info(f"Downloaded installer to: {installer_path}")
+    # SEC-3: verify the downloaded installer against the digest GitHub
+    # publishes with the release asset (format "sha256:<hex>").
+    actual_sha256 = hashlib.sha256()
+    with open(installer_path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            actual_sha256.update(chunk)
+    actual_sha256 = actual_sha256.hexdigest()
+
+    expected_sha256 = None
+    if isinstance(installer_digest, str) and installer_digest.strip():
+        expected_sha256 = installer_digest.strip()
+        if expected_sha256.lower().startswith("sha256:"):
+            expected_sha256 = expected_sha256[len("sha256:"):]
+
+    if expected_sha256 and actual_sha256.lower() != expected_sha256.lower():
+        logger.error(
+            "Downloaded installer failed SHA256 verification: expected %s, got %s",
+            expected_sha256, actual_sha256,
+        )
+        try:
+            os.remove(installer_path)
+        except OSError:  # noqa: broad-except - best-effort cleanup
+            pass
+        raise DatabaseError(
+            message='Downloaded installer failed integrity verification (SHA256 mismatch) — download deleted'
+        )
+
+    logger.info(f"Downloaded installer to: {installer_path} (sha256={actual_sha256})")
 
     return jsonify(
         {
@@ -218,6 +248,8 @@ def download_github_update():
             'message': 'Update downloaded successfully',
             'installer_size': installer_size,
             'installer_path': installer_path,
+            'sha256': actual_sha256,
+            'sha256_verified': bool(expected_sha256),
             'release_info': {
                 'tag_name': release_data.get('tag_name'),
                 'name': release_data.get('name'),

@@ -247,6 +247,7 @@ shakshuka_companion/android/key.properties
 
 # Intentionally shipped documentation (overrides *.md and docs/* above)
 !docs/OPENCLAW.md
+!docs/SECURITY-NOTES.md
 !integrations/openclaw/SKILL.md
 # Test artifacts
 test_report.json

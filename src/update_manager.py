@@ -15,6 +15,7 @@ from pathlib import Path
 import logging
 from typing import Dict, List, Optional, Tuple
 import hashlib
+import re
 import subprocess
 import sys
 from urllib.parse import urlparse
@@ -119,6 +120,7 @@ class UpdateManager:
         self._current_update_file = None  # absolute path to downloaded file
         self._current_update_version = None
         self._download_thread = None
+        self._expected_sha256 = None  # from release asset digest, if provided
         
     def _load_current_version(self) -> Dict:
         """Load current application version"""
@@ -349,7 +351,21 @@ class UpdateManager:
             version = update_info.get("version", "unknown")
             if not isinstance(version, str) or not version.strip():
                 raise ValidationError(message='version required')
-            
+
+            # Expected SHA256 of the package: GitHub exposes it on release
+            # assets as digest "sha256:<hex>"; the frontend may also pass a
+            # plain 'sha256'. Verified again before install (SEC-3).
+            expected = update_info.get("sha256") or update_info.get("digest")
+            if isinstance(expected, str) and expected.strip():
+                expected = expected.strip()
+                if expected.lower().startswith("sha256:"):
+                    expected = expected[len("sha256:"):]
+                if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+                    raise ValidationError(message='sha256/digest must be a 64-char hex hash')
+                expected = expected.lower()
+            else:
+                expected = None
+
             with self._download_lock:
                 self._download_status = 'downloading'
                 self._download_error = None
@@ -359,6 +375,7 @@ class UpdateManager:
                 self._download_cancel_event.clear()
                 self._current_update_file = None
                 self._current_update_version = version
+                self._expected_sha256 = expected
             
             # Create temporary file for download
             temp_file = tempfile.NamedTemporaryFile(delete=False, suffix='.zip')
@@ -481,6 +498,7 @@ class UpdateManager:
                 'update_file': os.path.basename(self._current_update_file) if self._current_update_file else None,
                 'update_file_path': self._current_update_file,
                 'version': self._current_update_version,
+                'expected_sha256': self._expected_sha256,
             }
     
     def cancel_download(self) -> None:
@@ -491,6 +509,15 @@ class UpdateManager:
                 # No-op for other states
                 pass
     
+    @staticmethod
+    def _sha256_of_file(path: str) -> str:
+        """Compute the SHA256 hex digest of a file (streamed)."""
+        sha = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                sha.update(chunk)
+        return sha.hexdigest()
+
     def install_update_platform_specific(self, update_file: str, backup_data: bool = True) -> bool:
         """Install downloaded update using platform-specific method"""
         try:
@@ -511,6 +538,28 @@ class UpdateManager:
                 raise UpdateIOError(f"Update file not found: {update_file}")
             if not os.path.isfile(update_file):
                 raise UpdateIOError(f"Update path is not a file: {update_file}")
+
+            # SEC-3: never execute a package whose hash doesn't match the
+            # digest published with the release (when we know one).
+            expected_hash = None
+            with self._download_lock:
+                expected_hash = self._expected_sha256
+            if expected_hash:
+                actual_hash = self._sha256_of_file(update_file)
+                if actual_hash != expected_hash:
+                    self.logger.error(
+                        "Update integrity check FAILED for %s (expected %s, got %s)",
+                        update_file, expected_hash, actual_hash,
+                    )
+                    raise UpdateIntegrityError(
+                        "Update package failed SHA256 verification — install aborted"
+                    )
+                self.logger.info("Update package SHA256 verified: %s", actual_hash)
+            else:
+                self.logger.info(
+                    "No expected digest available for %s — skipping hash verification",
+                    os.path.basename(update_file),
+                )
             
             if platform == 'win32':
                 if update_file.lower().endswith('.exe'):
