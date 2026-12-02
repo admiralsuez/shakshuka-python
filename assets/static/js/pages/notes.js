@@ -729,7 +729,9 @@
         savedNotificationTimer = window.setTimeout(() => {
             savedNotificationTimer = null;
             if (window.showNotification) {
-                window.showNotification('All changes saved', 'success');
+                // Note autosave: no sound, 0.5s flash — it fires on every
+                // save and a full-length chime toast gets annoying.
+                window.showNotification('All changes saved', 'success', { silent: true, durationMs: 500 });
             }
         }, SAVED_NOTIFICATION_DELAY);
     }

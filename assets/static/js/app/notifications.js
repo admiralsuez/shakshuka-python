@@ -31,7 +31,7 @@ function _dismissActive(then) {
 function _showNext() {
     if (_notifActive || _notifQueue.length === 0) return;
     const item = _notifQueue.shift();
-    const { message, type, isPersistent, onClick, isAuthError, onAutoLogin, durationMs } = item;
+    const { message, type, isPersistent, onClick, isAuthError, onAutoLogin, durationMs, silent } = item;
 
     const container = _getNotifContainer();
     const notification = document.createElement('div');
@@ -89,11 +89,14 @@ function _showNext() {
         });
     }
 
-    // Play sound
+    // Play sound (debounced: rapid event bursts like multi-delete play ONE
+    // beep instead of one per notification, and opt-in silent toasts skip it)
     try {
         const settings = (typeof AppState !== 'undefined' && AppState && typeof AppState.get === 'function')
             ? (AppState.get('currentSettings') || {}) : {};
-        if (settings.notification_sound) {
+        const now = Date.now();
+        if (settings.notification_sound && !silent && (!window._lastNotifSoundAt || now - window._lastNotifSoundAt > 250)) {
+            window._lastNotifSoundAt = now;
             const audioCtx = window._notifAudioCtx || (window._notifAudioCtx = new (window.AudioContext || window.webkitAudioContext)());
             const osc = audioCtx.createOscillator();
             const gain = audioCtx.createGain();
@@ -153,7 +156,7 @@ function showNotification(message, type = 'info', options = {}) {
         _notifActive.timeoutId = newTimeoutId;
     }
 
-    _notifQueue.push({ message, type, isPersistent, onClick, isAuthError, onAutoLogin: options.autoOpenLogin, durationMs: options.durationMs });
+    _notifQueue.push({ message, type, isPersistent, onClick, isAuthError, onAutoLogin: options.autoOpenLogin, durationMs: options.durationMs, silent: options.silent === true });
     _showNext();
 }
 
