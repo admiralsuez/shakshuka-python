@@ -231,11 +231,8 @@ scripts/dist/
 # doc files (working notes; shipped docs re-included at the bottom)
 docs/*
 
-# Sensitive data files
-data/.key
-data/.salt
-data/sessions.json
-data/users.json
+# Sensitive data files (never commit; the app keeps runtime data in AppData)
+data/
 
 # Debug scripts (development only)
 debug_scripts/

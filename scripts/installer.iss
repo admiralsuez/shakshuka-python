@@ -64,10 +64,11 @@ Source: "..\scripts\dist\Shakshuka.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\static\*"; DestDir: "{app}\assets\static"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Templates
 Source: "..\assets\templates\*"; DestDir: "{app}\assets\templates"; Flags: ignoreversion recursesubdirs createallsubdirs
-; Data directory (for initial setup)
-Source: "..\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
-; Configuration files
-Source: "..\config\*"; DestDir: "{app}\config"; Flags: ignoreversion recursesubdirs createallsubdirs
+; NOTE: do NOT ship the repo's data\ directory — it can contain real user
+; data and encryption keys (.key/.salt). The app stores runtime data in
+; AppData\Roaming\Shakshuka (see src/utils/paths.py); {app}\data is unused.
+; Configuration files (changelog.txt is read by /api/changelog)
+Source: "..\config\*"; DestDir: "{app}\config"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pyc,__pycache__"
 ; Management scripts
 Source: "Start-Shakshuka.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Start-Shakshuka-Verbose.bat"; DestDir: "{app}"; Flags: ignoreversion
@@ -79,8 +80,11 @@ Source: "run.bat"; DestDir: "{app}"; Flags: ignoreversion
 ; Source: "build.bat"; DestDir: "{app}"; Flags: ignoreversion   ; developer build script, not needed at runtime
 ; Cleanup script for legacy autostart entries
 Source: "..\tools\CleanupAutostart.ps1"; DestDir: "{app}"; Flags: ignoreversion
-; Documentation
-Source: "..\\docs\\*"; DestDir: "{app}\\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Dirs]
+; Runtime data directory placeholder (the app itself uses AppData;
+; this just ensures the folder exists for any legacy relative paths)
+Name: "{app}\data"; Permissions: users-modify
 
 [Icons]
 ; Primary shortcut uses the EXE with embedded icon
