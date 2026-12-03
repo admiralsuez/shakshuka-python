@@ -8,7 +8,6 @@ from typing import Dict, Optional
 
 from cachetools import TTLCache
 
-from src.constants import CSRF_TOKEN_EXPIRY_SECONDS
 from src.security_manager import security_manager
 from tools.autostart import WindowsAutostart
 
@@ -40,7 +39,6 @@ class AppContext:
         self._pin_manager = None
 
         self._session_secrets: Dict[str, str] = {}
-        self._csrf_tokens = TTLCache(maxsize=10000, ttl=CSRF_TOKEN_EXPIRY_SECONDS)
 
         self._mobile_pairing_codes = TTLCache(maxsize=1000, ttl=300)
 
@@ -109,20 +107,6 @@ class AppContext:
 
     def validate_session_secret(self, user_id, secret):
         return self._session_secrets.get(user_id) == secret
-
-    def generate_csrf_token(self):
-        token = secrets.token_urlsafe(32)
-        self._csrf_tokens[token] = True
-        return token
-
-    def validate_csrf_token(self, token):
-        if not token or len(token) < 10:
-            return False
-        return token in self._csrf_tokens
-
-    @property
-    def csrf_tokens(self):
-        return self._csrf_tokens
 
     def is_auto_save_running(self):
         with self._auto_save_lock:

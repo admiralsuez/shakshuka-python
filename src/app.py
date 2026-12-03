@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify, render_template, redirect, url_for, send_file, session, send_from_directory, g
+from flask import Flask, request, jsonify, render_template, redirect, url_for, send_file, g
 from flask_cors import CORS
 import threading
 import time
@@ -33,7 +33,7 @@ from src.security_manager import security_manager
 from src.monitoring import monitor
 from src.pin_manager import PINManager
 from src.constants import (
-    MAX_CONTENT_LENGTH_BYTES, CSRF_TOKEN_EXPIRY_SECONDS,
+    MAX_CONTENT_LENGTH_BYTES,
     GITHUB_REPO_OWNER, GITHUB_REPO_NAME, ALLOWED_ORIGINS,
     DEFAULT_USER_ID
 )
@@ -199,17 +199,6 @@ def get_user_id():
 
 set_extension(app, 'ensure_data_manager', ensure_data_manager)
 set_extension(app, 'get_user_id', get_user_id)
-
-# Old auth decorators removed - using PIN authentication now
-# CSRF validation handled by security_manager for specific endpoints
-
-def require_csrf(f):
-    """Decorator to require CSRF token validation - DISABLED"""
-    @wraps(f)
-    def decorated_function(*args, **kwargs):
-        # CSRF validation disabled - bypass all checks
-        return f(*args, **kwargs)
-    return decorated_function
 
 def rate_limit(f):
     """Enhanced decorator to implement rate limiting with monitoring.

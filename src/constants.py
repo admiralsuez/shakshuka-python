@@ -85,7 +85,6 @@ DB_POOL_WAIT_TIMEOUT: Final[float] = float(
 )
 
 # CSRF configuration
-CSRF_TOKEN_EXPIRY_SECONDS = 3600  # 1 hour
 
 # Rate limiting
 RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "100"))

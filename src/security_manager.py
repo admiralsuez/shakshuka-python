@@ -8,8 +8,6 @@ import time
 import hashlib
 import hmac
 import secrets
-import html
-import re
 import threading
 from typing import Dict, Optional, Any
 from collections import defaultdict, deque
