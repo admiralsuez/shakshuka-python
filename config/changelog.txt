@@ -1,3 +1,17 @@
+## Version 36.2 - Installer Cleanup & Notification Polish
+Release Date: 2026-12-02
+
+### Bug Fixes
+- **Installer no longer bundles internal files**: the Windows installer shipped the repository's internal notes (110 .md files) and its local data directory into Program Files. Both are removed — installers are cleaner and smaller.
+- **Notification sounds are debounced**: performing several quick actions (e.g. deleting multiple tasks) now plays a single beep instead of one per event.
+- **Note autosave toast is quiet and brief**: "All changes saved" no longer plays a sound and disappears after half a second.
+
+### Under the hood
+- Dead code removal (~490 lines): unused CSRF middleware stack, unused sanitizers, stale imports.
+- Editing a non-existent task now returns 404 instead of 500; request metrics are recorded for every API call.
+
+---
+
 ## Version 36.1 - Apostrophes & Special Characters Fixed Everywhere
 Release Date: 2026-12-01
 
