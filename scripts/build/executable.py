@@ -35,7 +35,8 @@ def build_executable(output_dir=None):
         f'--distpath={str(output_dir)}',
         '--add-data=assets/templates;templates',
         '--add-data=assets/static;static',
-        '--add-data=data;data',
+        # NOTE: do not bundle the repo's data/ directory — it can contain real
+        # user data and keys. Runtime data lives in AppData (paths.py).
         '--add-data=config/version.json;.',
         '--hidden-import=flask',
         '--hidden-import=flask_cors',
